@@ -6,8 +6,10 @@ OSI参照モデル 障害診断シミュレーター
 生徒自身が推理・特定する学習用Webアプリ。
 """
 
+import json
 import random
 import streamlit as st
+import streamlit.components.v1 as components
 
 # ============================================================
 # 基本設定
@@ -48,6 +50,7 @@ LAYER_INFO = {
 }
 
 LAYER_ORDER = ["L7", "L6", "L5", "L4", "L3", "L2", "L1"]  # 図は上位層が上
+ANIM_LAYER_ORDER = ["L1", "L2", "L3", "L4", "L5", "L6", "L7"]  # アニメーションは下位層から上位層へ
 
 # ============================================================
 # シナリオ・原因データ
@@ -238,6 +241,7 @@ def new_problem():
     st.session_state.history = []
     st.session_state.answered = False
     st.session_state.used_tools = set()
+    st.session_state.last_animation = None
 
 
 # ============================================================
@@ -279,6 +283,128 @@ def render_glossary():
     for word, meaning in GLOSSARY.items():
         with st.expander(word):
             st.write(meaning)
+
+
+def build_animation_html(tool_label, result_text, fault_layer, is_normal, border_color):
+    """L1〜L7を通信が通過していくアニメーションHTMLを生成する。
+    正常な場合はL7まで通過し、異常がある場合は該当レイヤーで停止して
+    コマンド結果をアニメーション付きで表示する。
+    """
+    layers = ANIM_LAYER_ORDER
+    stop_index = len(layers) - 1 if is_normal else layers.index(fault_layer)
+    step_ms = 420
+
+    layer_divs = ""
+    for i, lk in enumerate(layers):
+        name, _ = LAYER_INFO[lk]
+        layer_divs += (
+            f'<div class="layer" id="layer-{i}">'
+            f'<span class="layer-code">{lk}</span>'
+            f'<span class="layer-name">{name}</span>'
+            f'</div>\n'
+        )
+
+    html = f"""
+    <style>
+      body {{ margin:0; font-family: "Helvetica Neue", Arial, sans-serif; }}
+      .stack-wrap {{ display:flex; align-items:stretch; }}
+      .track {{ position:relative; width:24px; }}
+      .stack {{
+          position:relative; flex:1; display:flex; flex-direction:column-reverse;
+          gap:8px; padding:12px; background:#1e1e1e; border-radius:10px;
+          border:1px solid #444; overflow:visible;
+      }}
+      .layer {{
+          display:flex; align-items:center; gap:10px; background:#2c3e50; color:#bbb;
+          padding:8px 12px; border-radius:6px; border:2px solid transparent;
+          transition: border-color 0.3s ease, background 0.3s ease, color 0.3s ease;
+      }}
+      .layer.lit {{ border-color:#f1c40f; background:#3a3520; color:white; }}
+      .layer.fault {{ border-color:#ff4d4d; background:#3a1f1f; color:white; animation: shake 0.4s; }}
+      .layer.warn {{ border-color:#ffcc00; background:#3a3520; color:white; animation: shake 0.4s; }}
+      .layer.success {{ border-color:#3ddc84; background:#1f3a2a; color:white; }}
+      .layer-code {{ font-weight:bold; width:30px; text-align:center; font-size:0.9em; }}
+      .layer-name {{ font-size:0.78em; color:#999; }}
+      .packet {{
+          position:absolute; left:-13px; width:18px; height:18px; border-radius:50%;
+          background:#f1c40f; box-shadow:0 0 10px #f1c40f;
+          transition: bottom 0.42s ease-in-out; bottom:8px;
+      }}
+      .packet.fault-packet {{ background:#ff4d4d; box-shadow:0 0 14px #ff4d4d; }}
+      .packet.warn-packet {{ background:#ffcc00; box-shadow:0 0 14px #ffcc00; }}
+      .packet.success-packet {{ background:#3ddc84; box-shadow:0 0 14px #3ddc84; }}
+      @keyframes shake {{
+          0%,100% {{ transform:translateX(0); }}
+          25% {{ transform:translateX(-4px); }}
+          75% {{ transform:translateX(4px); }}
+      }}
+      .result-panel {{ margin-top:12px; opacity:0; transition:opacity 0.5s ease; }}
+      .result-panel.show {{ opacity:1; }}
+      .result-box {{
+          background:#111; font-family:monospace; padding:10px; border-radius:6px;
+          white-space:pre-wrap; font-size:0.85em;
+      }}
+    </style>
+    <div class="stack-wrap">
+      <div class="track"><div class="packet" id="packet"></div></div>
+      <div class="stack" id="stack">
+        {layer_divs}
+      </div>
+    </div>
+    <div class="result-panel" id="resultPanel"></div>
+    <script>
+      const stopIndex = {stop_index};
+      const isNormal = {str(is_normal).lower()};
+      const toolLabel = {json.dumps(tool_label)};
+      const resultText = {json.dumps(result_text)};
+      const borderColor = {json.dumps(border_color)};
+      const layerEls = document.querySelectorAll('.layer');
+      const stackEl = document.getElementById('stack');
+      const packet = document.getElementById('packet');
+      const resultPanel = document.getElementById('resultPanel');
+      const total = layerEls.length;
+      let i = 0;
+
+      function positionPacket(idx) {{
+          const el = layerEls[idx];
+          const gap = 8, pad = 12, h = el.offsetHeight;
+          const bottomPx = pad + idx * (h + gap) + h / 2 - 9;
+          packet.style.bottom = bottomPx + 'px';
+      }}
+
+      function step() {{
+          if (i > stopIndex) {{ finish(); return; }}
+          layerEls[i].classList.add('lit');
+          positionPacket(i);
+          i++;
+          setTimeout(step, {step_ms});
+      }}
+
+      function finish() {{
+          const last = layerEls[stopIndex];
+          last.classList.remove('lit');
+          if (isNormal) {{
+              last.classList.add('success');
+              packet.classList.add('success-packet');
+          }} else if (resultText.indexOf('⚠️') === 0) {{
+              last.classList.add('warn');
+              packet.classList.add('warn-packet');
+          }} else {{
+              last.classList.add('fault');
+              packet.classList.add('fault-packet');
+          }}
+          const escaped = resultText.replace(/&/g,'&amp;').replace(/</g,'&lt;')
+                                     .replace(/>/g,'&gt;').replace(/\\n/g,'<br>');
+          resultPanel.innerHTML =
+              '<div class="result-box" style="border:2px solid ' + borderColor +
+              '; color:' + borderColor + ';">$ ' + toolLabel + '<br>' + escaped + '</div>';
+          resultPanel.classList.add('show');
+      }}
+
+      setTimeout(function() {{ positionPacket(0); step(); }}, 100);
+    </script>
+    """
+    return html
 
 
 def classify_status(result_text):
@@ -323,6 +449,29 @@ def run_tool(tool):
     result_text = cause["results"][tool["key"]]
     st.session_state.history.append({"label": tool["label"], "result": result_text})
     st.session_state.used_tools.add(tool["key"])
+
+    style = classify_status(result_text)
+    is_normal = result_text.startswith("✅")
+    st.session_state.last_animation = {
+        "tool_label": tool["label"],
+        "result_text": result_text,
+        "fault_layer": cause["layer"],
+        "is_normal": is_normal,
+        "border_color": style["border_color"],
+    }
+
+
+def render_animation():
+    st.markdown("#### 📡 通信アニメーション")
+    anim = st.session_state.get("last_animation")
+    if not anim:
+        st.info("診断コマンドを押すと、通信がL1〜L7を通過していく様子がここに表示されます。")
+        return
+    html = build_animation_html(
+        anim["tool_label"], anim["result_text"], anim["fault_layer"],
+        anim["is_normal"], anim["border_color"],
+    )
+    components.html(html, height=560, scrolling=True)
 
 
 def render_tools():
@@ -400,6 +549,9 @@ def main():
     with col_left:
         render_tools()
     with col_right:
+        render_animation()
+
+    with st.expander("📜 診断履歴（テキストログ）", expanded=False):
         render_history()
 
     st.divider()
